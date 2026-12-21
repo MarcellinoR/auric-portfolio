@@ -7,10 +7,16 @@ export default async function handler(req) {
   if (!key || key.length > 512) return reply({error:"Enter your API.co.id key."},401);
   let body;
   try { body = await req.json(); } catch { return reply({error:"Invalid request"},400); }
-  const {symbol, mode} = body || {};
-  if (typeof symbol !== "string" || !/^[A-Z0-9]{2,8}$/.test(symbol) || !["daily","intraday"].includes(mode)) return reply({error:"Invalid ticker or mode"},400);
+  const {symbol, mode, anchor} = body || {};
+  const historical = mode === "historical";
+  const day = 86400000;
+  const anchorMs = typeof anchor === "string" && /^\d{4}-\d{2}-\d{2}$/.test(anchor) ? Date.parse(anchor) : NaN;
+  if (historical && (!Number.isFinite(anchorMs) || anchor > wibDate(new Date()) || anchorMs < Date.now()-370*day)) return reply({error:"Use a recent current quote date first."},400);
+  if (typeof symbol !== "string" || !/^[A-Z0-9]{2,8}$/.test(symbol) || !["daily","intraday","historical"].includes(mode)) return reply({error:"Invalid ticker or mode"},400);
   const url = new URL("https://use.api.co.id/idx/v2/chart/" + (mode === "intraday" ? "quote/" : "daily/") + symbol);
-  if (mode === "daily") {
+  if (historical) {
+    url.search = new URLSearchParams({timeframe:"1d", order:"desc", from:wibDate(new Date(anchorMs-375*day)), to:wibDate(new Date(anchorMs-355*day))});
+  } else if (mode === "daily") {
     url.search = new URLSearchParams({timeframe:"1d", order:"desc", from:wibDate(new Date(Date.now()-21*86400000)), to:wibDate(new Date())});
   }
   try {
@@ -22,7 +28,9 @@ export default async function handler(req) {
     const envelope = j?.data;
     if (j?.is_success === false) return reply({error:"Provider rejected the request. Check your API key and plan."},422);
     let item = envelope?.data;
-    if (mode === "daily") {
+    if (historical) {
+      item = Array.isArray(item) ? item.filter(x=>dateOnly(x.date)&&Number(x.close)>0&&Math.abs((anchorMs-Date.parse(dateOnly(x.date)))/day-365)<=10).sort((a,b)=>Math.abs(anchorMs-Date.parse(dateOnly(a.date))-365*day)-Math.abs(anchorMs-Date.parse(dateOnly(b.date))-365*day)||dateOnly(a.date).localeCompare(dateOnly(b.date)))[0] : null;
+    } else if (mode === "daily") {
       item = Array.isArray(item) ? item.filter(x=>dateOnly(x.date)&&Number(x.close)>0).sort((a,b)=>dateOnly(b.date).localeCompare(dateOnly(a.date)))[0] : null;
     } else if (item?.symbol !== symbol) {
       return reply({error:"No matching quote for this ticker."},404);
